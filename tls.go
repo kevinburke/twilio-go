@@ -56,10 +56,18 @@ func verifyConnection(cs tls.ConnectionState) error {
 	return errDistrustedIntermediate
 }
 
-// newDefaultTransport returns a copy of http.DefaultTransport that refuses
-// chains containing distrusted intermediates, wrapped so that
-// DEBUG_HTTP_TRAFFIC=true continues to work.
+// newDefaultTransport wraps the TLS transport for DEBUG_HTTP_TRAFFIC.
 func newDefaultTransport() *restclient.Transport {
+	return &restclient.Transport{
+		RoundTripper: newTLSTransport(),
+		Debug:        os.Getenv("DEBUG_HTTP_TRAFFIC") == "true",
+		Output:       os.Stderr,
+	}
+}
+
+// newTLSTransport clones http.DefaultTransport, requires TLS 1.3 or later
+// and rejects chains containing distrusted intermediates.
+func newTLSTransport() *http.Transport {
 	var base *http.Transport
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		base = dt.Clone()
@@ -69,6 +77,8 @@ func newDefaultTransport() *restclient.Transport {
 	if base.TLSClientConfig == nil {
 		base.TLSClientConfig = &tls.Config{}
 	}
+	// Keep Go's default key exchanges, including hybrid ML-KEM.
+	base.TLSClientConfig.MinVersion = max(base.TLSClientConfig.MinVersion, tls.VersionTLS13)
 	prev := base.TLSClientConfig.VerifyConnection
 	base.TLSClientConfig.VerifyConnection = func(cs tls.ConnectionState) error {
 		if err := verifyConnection(cs); err != nil {
@@ -79,9 +89,5 @@ func newDefaultTransport() *restclient.Transport {
 		}
 		return nil
 	}
-	return &restclient.Transport{
-		RoundTripper: base,
-		Debug:        os.Getenv("DEBUG_HTTP_TRAFFIC") == "true",
-		Output:       os.Stderr,
-	}
+	return base
 }

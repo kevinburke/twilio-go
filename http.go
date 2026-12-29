@@ -153,13 +153,9 @@ type Client struct {
 
 const defaultTimeout = 30*time.Second + 500*time.Millisecond
 
-var defaultHttpClient *http.Client
-
-func init() {
-	defaultHttpClient = &http.Client{
-		Timeout:   defaultTimeout,
-		Transport: newDefaultTransport(),
-	}
+var defaultHttpClient = &http.Client{
+	Timeout:   defaultTimeout,
+	Transport: newDefaultTransport(),
 }
 
 // An error returned by the Twilio API. We don't want to expose this - let's
@@ -256,9 +252,6 @@ func NewMonitorClient(accountSid string, authToken string, httpClient *http.Clie
 
 // NewTaskRouterClient returns a Client for use with the Twilio TaskRouter API.
 func NewTaskRouterClient(accountSid string, authToken string, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultTimeout}
-	}
 	c := newNewClient(accountSid, authToken, TaskRouterBaseUrl, httpClient)
 	c.APIVersion = TaskRouterVersion
 	c.Workspace = func(sid string) *WorkspaceService {
@@ -357,9 +350,9 @@ func NewVideoClient(accountSid string, authToken string, httpClient *http.Client
 	return c
 }
 
-// NewClient creates a Client for interacting with the Twilio API. This is the
-// main entrypoint for API interactions; view the methods on the subresources
-// for more information.
+// NewClient creates a Client for interacting with the Twilio API. If httpClient
+// is nil, the default client requires TLS 1.3 or later for HTTPS requests.
+// Media downloads use [MediaClient] separately.
 func NewClient(accountSid string, authToken string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = defaultHttpClient

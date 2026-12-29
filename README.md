@@ -85,6 +85,53 @@ Using twilio-go in production? [Let me know!](mailto:kevin@burke.services)
 
 [logrole]: https://github.com/kevinburke/logrole
 
+### TLS
+
+By default, API requests and media downloads over HTTPS require TLS 1.3 or
+later. Go offers both hybrid ML-KEM and classical key exchange. TLS 1.3
+[authenticates the handshake](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4),
+so a network attacker cannot silently remove ML-KEM from the offer. The
+server can still select a classical group the client offered.
+
+#### Require post-quantum key exchange
+
+To require hybrid ML-KEM for **one API client**, list only hybrid groups in
+[`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config). If the
+server supports none of them, the handshake fails before the client sends
+the HTTP request. This example uses `crypto/tls`, `net/http` and `time`.
+
+```go
+tr := http.DefaultTransport.(*http.Transport).Clone()
+tr.TLSClientConfig = &tls.Config{
+    MinVersion: tls.VersionTLS13,
+    CurvePreferences: []tls.CurveID{
+        tls.X25519MLKEM768,
+        tls.SecP256r1MLKEM768,
+        tls.SecP384r1MLKEM1024,
+    },
+}
+client := twilio.NewClient(sid, token, &http.Client{
+    Transport: tr,
+    Timeout:   30 * time.Second,
+})
+```
+
+This custom client uses Go's standard certificate verification and bypasses
+twilio-go's extra check for distrusted intermediates. Media downloads use
+the separate, package-wide `twilio.MediaClient`. To apply the same policy to
+media, set `twilio.MediaClient.Transport = tr` at startup before any requests.
+
+For a **process-wide policy**, keep the default client and put
+`//go:debug tlskex=pq` above `package main` in your application. This requires
+post-quantum key exchange for all `crypto/tls` connections, including media
+and unrelated services. [Go added this setting](https://go.dev/doc/godebug#go-128)
+in Go 1.26.12 and 1.27.5. Earlier patches in both series reject the directive
+at build time. You can also start the program with `GODEBUG=tlskex=pq`, but
+older builds silently ignore it. The environment overrides the directive.
+
+If a proxy terminates TLS, these settings cover only the connection to the
+proxy. Configure the proxy's connection to Twilio separately.
+
 ## Supported API's
 
 The API shape (Get, GetPage, Update, Delete, etc.) is unlikely to change, and

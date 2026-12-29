@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+The default API and media clients now require TLS 1.3 or later for HTTPS
+requests. Connections to servers or proxies that terminate TLS and support
+only TLS 1.2 or earlier will fail. Go offers hybrid ML-KEM key exchange by
+default and can still negotiate a classical key exchange over TLS 1.3.
+Caller-supplied HTTP clients keep their own TLS settings. The README shows
+how to [require post-quantum key exchange](./README.md#require-post-quantum-key-exchange).
+
 ## 2.14.1 (2026-10-20)
 
 The default HTTP client now refuses TLS connections whose verified certificate
