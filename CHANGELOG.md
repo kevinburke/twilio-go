@@ -1,6 +1,8 @@
 # Changes
 
-## Unreleased
+## 2.15.0 (2026-12-29)
+
+The module now requires Go 1.26 or later.
 
 The default API and media clients now require TLS 1.3 or later for HTTPS
 requests. Connections to servers or proxies that terminate TLS and support
