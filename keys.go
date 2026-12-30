@@ -88,3 +88,50 @@ func (c *KeyPageIterator) Next(ctx context.Context) (*KeyPage, error) {
 	c.p.SetNextPageURI(kp.NextPageURI)
 	return kp, nil
 }
+
+const signingKeyPathPart = "SigningKeys"
+
+type SigningKeyService struct {
+	client *Client
+}
+
+type SigningKeyPage struct {
+	Page
+	SigningKeys []*Key `json:"signing_keys"`
+}
+
+// GetPage returns the first page matching the supplied filters.
+func (s *SigningKeyService) GetPage(ctx context.Context, data url.Values) (*SigningKeyPage, error) {
+	return s.GetPageIterator(data).Next(ctx)
+}
+
+// GetPageIterator retrieves successive pages matching the supplied filters.
+func (s *SigningKeyService) GetPageIterator(data url.Values) *ResourcePageIterator[SigningKeyPage] {
+	return &ResourcePageIterator[SigningKeyPage]{iter: NewPageIterator(s.client, data, signingKeyPathPart)}
+}
+
+// Get returns the signing key metadata without its secret.
+func (s *SigningKeyService) Get(ctx context.Context, sid string) (*Key, error) {
+	result := new(Key)
+	err := s.client.GetResource(ctx, signingKeyPathPart, sid, result)
+	return result, err
+}
+
+// Create returns a new signing key. Its secret is only available at creation.
+func (s *SigningKeyService) Create(ctx context.Context, data url.Values) (*Key, error) {
+	result := new(Key)
+	err := s.client.CreateResource(ctx, signingKeyPathPart, data, result)
+	return result, err
+}
+
+// Update changes the friendly name of a signing key.
+func (s *SigningKeyService) Update(ctx context.Context, sid string, data url.Values) (*Key, error) {
+	result := new(Key)
+	err := s.client.UpdateResource(ctx, signingKeyPathPart, sid, data, result)
+	return result, err
+}
+
+// Delete removes a signing key.
+func (s *SigningKeyService) Delete(ctx context.Context, sid string) error {
+	return s.client.DeleteResource(ctx, signingKeyPathPart, sid)
+}

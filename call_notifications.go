@@ -79,3 +79,25 @@ func (i *CallNotificationPageIterator) Next(ctx context.Context) (*CallNotificat
 	i.p.SetNextPageURI(np.NextPageURI)
 	return np, nil
 }
+
+// NotificationService retrieves account-wide notifications.
+type NotificationService struct {
+	client *Client
+}
+
+// GetPage returns the first page matching the supplied filters.
+func (s *NotificationService) GetPage(ctx context.Context, data url.Values) (*CallNotificationPage, error) {
+	return s.GetPageIterator(data).Next(ctx)
+}
+
+// GetPageIterator retrieves successive pages matching the supplied filters.
+func (s *NotificationService) GetPageIterator(data url.Values) *ResourcePageIterator[CallNotificationPage] {
+	return &ResourcePageIterator[CallNotificationPage]{iter: NewPageIterator(s.client, data, "Notifications")}
+}
+
+// Get returns an account notification with its request and response details.
+func (s *NotificationService) Get(ctx context.Context, sid string) (*CallNotification, error) {
+	result := new(CallNotification)
+	err := s.client.GetResource(ctx, "Notifications", sid, result)
+	return result, err
+}

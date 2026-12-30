@@ -17,6 +17,7 @@ type NumberPurchasingService struct {
 type IncomingNumberService struct {
 	*NumberPurchasingService
 	client   *Client
+	Mobile   *NumberPurchasingService
 	Local    *NumberPurchasingService
 	TollFree *NumberPurchasingService
 }
@@ -76,12 +77,15 @@ type IncomingPhoneNumberPage struct {
 // https://www.twilio.com/docs/api/rest/incoming-phone-numbers#toll-free-incomingphonenumber-factory-resource
 func (n *NumberPurchasingService) Create(ctx context.Context, data url.Values) (*IncomingPhoneNumber, error) {
 	number := new(IncomingPhoneNumber)
-	pathPart := numbersPathPart
-	if n.pathPart != "" {
-		pathPart += "/" + n.pathPart
-	}
-	err := n.client.CreateResource(ctx, pathPart, data, number)
+	err := n.client.CreateResource(ctx, n.path(), data, number)
 	return number, err
+}
+
+func (n *NumberPurchasingService) path() string {
+	if n.pathPart == "" {
+		return numbersPathPart
+	}
+	return numbersPathPart + "/" + n.pathPart
 }
 
 // BuyNumber attempts to buy the provided phoneNumber and returns it if
@@ -112,7 +116,7 @@ func (ipn *IncomingNumberService) Update(ctx context.Context, sid string, data u
 }
 
 // GetPage retrieves an IncomingPhoneNumberPage, filtered by the given data.
-func (ins *IncomingNumberService) GetPage(ctx context.Context, data url.Values) (*IncomingPhoneNumberPage, error) {
+func (ins *NumberPurchasingService) GetPage(ctx context.Context, data url.Values) (*IncomingPhoneNumberPage, error) {
 	iter := ins.GetPageIterator(data)
 	return iter.Next(ctx)
 }
@@ -122,8 +126,8 @@ type IncomingPhoneNumberPageIterator struct {
 }
 
 // GetPageIterator returns an iterator which can be used to retrieve pages.
-func (c *IncomingNumberService) GetPageIterator(data url.Values) *IncomingPhoneNumberPageIterator {
-	iter := NewPageIterator(c.client, data, numbersPathPart)
+func (c *NumberPurchasingService) GetPageIterator(data url.Values) *IncomingPhoneNumberPageIterator {
+	iter := NewPageIterator(c.client, data, c.path())
 	return &IncomingPhoneNumberPageIterator{
 		p: iter,
 	}

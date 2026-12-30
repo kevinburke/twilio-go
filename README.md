@@ -132,27 +132,33 @@ older builds silently ignore it. The environment overrides the directive.
 If a proxy terminates TLS, these settings cover only the connection to the
 proxy. Configure the proxy's connection to Twilio separately.
 
-## Supported API's
+## Supported APIs
 
-The API shape (Get, GetPage, Update, Delete, etc.) is unlikely to change, and
-currently covers these resources:
+The client implements all 197 operations in the pinned
+[core REST API specification](https://github.com/twilio/twilio-oai/blob/a3e114330c3a24cf88118553ce9d4c69b7c0b67c/spec/json/twilio_api_v2010.json)
+for API version `2010-04-01`. Coverage of separate Twilio products varies.
+The library includes the following resources.
 
+- Accounts and balance
 - Addresses (and Dependent Phone Numbers)
 - Alerts
 - Applications
-- Calls
+- Calls, including media streams, SIPREC, real-time transcription and user-defined messages
 - Conferences
+- Connect Apps and Authorized Connect Apps
 - Faxes
-- Incoming Phone Numbers
-- Available Phone Numbers
-- Keys
+- Incoming Phone Numbers, assigned add-ons and extensions
+- Available Phone Numbers and supported countries
+- Keys and Signing Keys
 - Messages
 - Media
 - Monitor
+- Notifications
 - Outgoing Caller ID's
 - Pricing
-- Queues
-- Recordings
+- Queues and Queue Members
+- Recordings, add-on results and payloads
+- SMS Short Codes
 - SIP
   - Credential Lists (and Credentials)
   - Domains (and CredentialList / IpAccessControlList / Auth mappings)
@@ -162,10 +168,34 @@ currently covers these resources:
   - TaskQueues
   - Workers
   - Workflows
+- Tokens for ICE servers
 - Transcriptions
+- Usage Records and Triggers
 - Wireless
 - Voice Insights
 - Access Tokens for IPMessaging, Video and Programmable Voice SDK
+
+### Usage records
+
+For example, to retrieve the first page of daily call charges, use the
+same `url.Values` filters as other list methods.
+
+```go
+page, err := client.Usage.Records.Daily.GetPage(ctx, url.Values{
+    "Category": {"calls"},
+    "StartDate": {"2026-01-01"},
+    "EndDate": {"2026-01-31"},
+})
+if err != nil {
+    return err
+}
+for _, record := range page.UsageRecords {
+    fmt.Println(record.StartDate, record.Price, record.PriceUnit)
+}
+```
+
+Use `GetPageIterator` for multiple pages. To retrieve aggregate usage across
+the requested period, call `client.Usage.Records.GetPage`.
 
 ### Error Parsing
 
@@ -211,6 +241,27 @@ filtering.
 
 - You can get Alerts for a given Call or MMS by passing `ResourceSid=CA123` as
 a filter to Alerts.GetPage. This functionality is not documented in the API.
+
+## OpenAPI conformance tests
+
+`go test -short ./...` runs the core API checks without Twilio credentials,
+network access to Twilio or a separate spec checkout. Run `make test-openapi`
+to run just those checks. Each case in [core_oai_test.go](./core_oai_test.go)
+calls a public method against a local HTTP transport. The suite checks routes,
+form and query encoding, response fields, and successful response examples.
+Adding or removing an upstream operation without updating the cases fails the
+suite.
+
+Pushes and pull requests use the snapshot and license in
+`testdata/twilio-oai`. A weekly GitHub Actions run checks the latest
+[twilio-oai](https://github.com/twilio/twilio-oai) checkout. To check a
+different revision locally, run
+`TWILIO_OAI_DIR=/path/to/twilio-oai make test-openapi`.
+
+To update the snapshot, set `TWILIO_OAI_REV` in the Makefile to the full
+upstream commit ID and run `make update-openapi`. The command downloads
+the spec and license and tests the spec before replacing the bundled copy.
+Commit the pin and refreshed files together.
 
 ## Consulting
 

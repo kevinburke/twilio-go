@@ -1,9 +1,8 @@
 package twilio
 
 // Hermetic path-construction tests for the call, conference, and message
-// sub-resource endpoints. The OpenAPI tests validate the response structs; these
-// verify each method targets the correct URL and HTTP method. lastPath is
-// defined in sip_test.go.
+// sub-resource endpoints. These use a local HTTP server in addition to
+// the in-memory transport in TestOpenAPI. See sip_test.go for lastPath.
 
 import (
 	"context"

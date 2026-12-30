@@ -13,14 +13,17 @@ type AvailableNumberBase struct {
 }
 
 type AvailableNumberService struct {
+	MachineToMachine   *AvailableNumberBase
+	National           *AvailableNumberBase
+	SharedCost         *AvailableNumberBase
+	VoIP               *AvailableNumberBase
 	Local              *AvailableNumberBase
 	Mobile             *AvailableNumberBase
 	TollFree           *AvailableNumberBase
 	SupportedCountries *SupportedCountriesService
 }
 
-// The subresources of the AvailableNumbers resource let you search for local, toll-free and
-// mobile phone numbers that are available for you to purchase.
+// AvailableNumber describes a phone number available for purchase.
 // See https://www.twilio.com/docs/api/rest/available-phone-numbers for details
 type AvailableNumber struct {
 	FriendlyName        string            `json:"friendly_name"`
@@ -87,16 +90,27 @@ type SupportedCountries struct {
 //
 // See https://www.twilio.com/docs/phone-numbers/api/available-phone-numbers#countries
 func (s *SupportedCountriesService) Get(ctx context.Context, beta bool) (*SupportedCountries, error) {
-	sc := new(SupportedCountries)
-	path := availableNumbersPath
 	data := url.Values{}
 	if beta {
 		data.Set("Beta", "true")
 	}
-	err := s.client.ListResource(ctx, path, data, sc)
+	return s.GetPage(ctx, data)
+}
+
+// GetPage lists supported countries using the supplied query parameters.
+func (s *SupportedCountriesService) GetPage(ctx context.Context, data url.Values) (*SupportedCountries, error) {
+	sc := new(SupportedCountries)
+	err := s.client.ListResource(ctx, availableNumbersPath, data, sc)
 	if err != nil {
 		return nil, err
 	}
 
 	return sc, nil
+}
+
+// GetCountry returns the inventory types available in one country.
+func (s *SupportedCountriesService) GetCountry(ctx context.Context, countryCode string) (*SupportedCountry, error) {
+	country := new(SupportedCountry)
+	err := s.client.GetResource(ctx, availableNumbersPath, countryCode, country)
+	return country, err
 }

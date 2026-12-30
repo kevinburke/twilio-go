@@ -1,13 +1,32 @@
-.PHONY: test lint race-test race-test-short fmt ci release force authors
+.PHONY: test test-openapi update-openapi lint race-test race-test-short fmt ci release force authors
 
 # would be great to make the bash location portable but not sure how
 SHELL = /bin/bash -o pipefail
 
 STATICCHECK ?= staticcheck
 version ?= minor
+# Set this to a full twilio/twilio-oai commit ID before running make update-openapi.
+TWILIO_OAI_REV := a3e114330c3a24cf88118553ce9d4c69b7c0b67c
 
 test: lint
 	go test ./...
+
+test-openapi:
+	go test -trimpath -short -count=1 -run '^TestOpenAPI$$' .
+
+update-openapi:
+	@set -euo pipefail; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir -p "$$tmp/spec/json"; \
+	for path in LICENSE spec/json/twilio_api_v2010.json; do \
+		curl --fail --silent --show-error --location --user-agent "twilio-go-openapi/1.0" \
+			"https://raw.githubusercontent.com/twilio/twilio-oai/$(TWILIO_OAI_REV)/$$path" \
+			--output "$$tmp/$$path"; \
+	done; \
+	TWILIO_OAI_DIR="$$tmp" $(MAKE) test-openapi; \
+	gzip --best --no-name --stdout "$$tmp/spec/json/twilio_api_v2010.json" > "$$tmp/twilio_api_v2010.json.gz"; \
+	mv "$$tmp/LICENSE" "$$tmp/twilio_api_v2010.json.gz" testdata/twilio-oai/
 
 lint: fmt
 	go vet ./...

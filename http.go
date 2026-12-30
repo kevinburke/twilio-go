@@ -98,21 +98,29 @@ type Client struct {
 	AuthToken  string
 
 	// The API Client uses these resources
-	Accounts          *AccountService
-	Addresses         *AddressService
-	Applications      *ApplicationService
-	Calls             *CallService
-	Conferences       *ConferenceService
-	IncomingNumbers   *IncomingNumberService
-	Keys              *KeyService
-	Media             *MediaService
-	Messages          *MessageService
-	OutgoingCallerIDs *OutgoingCallerIDService
-	Queues            *QueueService
-	Recordings        *RecordingService
-	Transcriptions    *TranscriptionService
-	AvailableNumbers  *AvailableNumberService
-	SIP               *SIPService
+	Accounts              *AccountService
+	Addresses             *AddressService
+	Applications          *ApplicationService
+	AuthorizedConnectApps *AuthorizedConnectAppService
+	AvailableNumbers      *AvailableNumberService
+	Balance               *BalanceService
+	Calls                 *CallService
+	Conferences           *ConferenceService
+	ConnectApps           *ConnectAppService
+	IncomingNumbers       *IncomingNumberService
+	Keys                  *KeyService
+	Media                 *MediaService
+	Messages              *MessageService
+	Notifications         *NotificationService
+	OutgoingCallerIDs     *OutgoingCallerIDService
+	Queues                *QueueService
+	Recordings            *RecordingService
+	ShortCodes            *ShortCodeService
+	SigningKeys           *SigningKeyService
+	SIP                   *SIPService
+	Tokens                *TokenService
+	Transcriptions        *TranscriptionService
+	Usage                 *UsageService
 
 	// NewMonitorClient initializes these services
 	Alerts *AlertService
@@ -382,15 +390,23 @@ func NewClient(accountSid string, authToken string, httpClient *http.Client) *Cl
 	c.Accounts = &AccountService{client: c}
 	c.Addresses = &AddressService{client: c}
 	c.Applications = &ApplicationService{client: c}
+	c.AuthorizedConnectApps = &AuthorizedConnectAppService{client: c}
+	c.Balance = &BalanceService{client: c}
 	c.Calls = &CallService{client: c}
 	c.Conferences = &ConferenceService{client: c}
+	c.ConnectApps = &ConnectAppService{client: c}
 	c.Keys = &KeyService{client: c}
 	c.Media = &MediaService{client: c}
 	c.Messages = &MessageService{client: c}
+	c.Notifications = &NotificationService{client: c}
 	c.OutgoingCallerIDs = &OutgoingCallerIDService{client: c}
 	c.Queues = &QueueService{client: c}
 	c.Recordings = &RecordingService{client: c}
+	c.ShortCodes = &ShortCodeService{client: c}
+	c.SigningKeys = &SigningKeyService{client: c}
+	c.Tokens = &TokenService{client: c}
 	c.Transcriptions = &TranscriptionService{client: c}
+	c.Usage = newUsageService(c)
 
 	c.SIP = &SIPService{
 		CredentialLists:      &SIPCredentialListService{client: c},
@@ -399,38 +415,22 @@ func NewClient(accountSid string, authToken string, httpClient *http.Client) *Cl
 	}
 
 	c.IncomingNumbers = &IncomingNumberService{
-		NumberPurchasingService: &NumberPurchasingService{
-			client:   c,
-			pathPart: "",
-		},
-		client: c,
-		Local: &NumberPurchasingService{
-			client:   c,
-			pathPart: "Local",
-		},
-		TollFree: &NumberPurchasingService{
-			client:   c,
-			pathPart: "TollFree",
-		},
+		client:                  c,
+		NumberPurchasingService: &NumberPurchasingService{client: c},
+		Local:                   &NumberPurchasingService{client: c, pathPart: "Local"},
+		Mobile:                  &NumberPurchasingService{client: c, pathPart: "Mobile"},
+		TollFree:                &NumberPurchasingService{client: c, pathPart: "TollFree"},
 	}
 
 	c.AvailableNumbers = &AvailableNumberService{
-		Local: &AvailableNumberBase{
-			client:   c,
-			pathPart: "Local",
-		},
-		Mobile: &AvailableNumberBase{
-			client:   c,
-			pathPart: "Mobile",
-		},
-
-		TollFree: &AvailableNumberBase{
-			client:   c,
-			pathPart: "TollFree",
-		},
-		SupportedCountries: &SupportedCountriesService{
-			client: c,
-		},
+		Local:              &AvailableNumberBase{client: c, pathPart: "Local"},
+		MachineToMachine:   &AvailableNumberBase{client: c, pathPart: "MachineToMachine"},
+		Mobile:             &AvailableNumberBase{client: c, pathPart: "Mobile"},
+		National:           &AvailableNumberBase{client: c, pathPart: "National"},
+		SharedCost:         &AvailableNumberBase{client: c, pathPart: "SharedCost"},
+		TollFree:           &AvailableNumberBase{client: c, pathPart: "TollFree"},
+		VoIP:               &AvailableNumberBase{client: c, pathPart: "Voip"},
+		SupportedCountries: &SupportedCountriesService{client: c},
 	}
 
 	return c
@@ -534,15 +534,24 @@ func (c *Client) MakeRequest(ctx context.Context, method string, pathPart string
 	if method == "GET" && data != nil {
 		pathPart = pathPart + "?" + data.Encode()
 	}
-	req, err := c.NewRequest(method, pathPart, rb)
+	req, err := c.apiRequest(ctx, method, pathPart, rb)
 	if err != nil {
 		return err
 	}
-	req = withContext(req, ctx)
+	return c.Do(req, &v)
+}
+
+// apiRequest applies the same authentication and user agent to JSON requests
+// and endpoints that require custom redirect handling.
+func (c *Client) apiRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := c.NewRequestWithContext(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
 	if ua := req.Header.Get("User-Agent"); ua == "" {
 		req.Header.Set("User-Agent", userAgent)
 	} else {
 		req.Header.Set("User-Agent", userAgent+" "+ua)
 	}
-	return c.Do(req, &v)
+	return req, nil
 }

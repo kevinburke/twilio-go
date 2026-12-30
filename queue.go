@@ -79,3 +79,59 @@ func (c *QueuePageIterator) Next(ctx context.Context) (*QueuePage, error) {
 	c.p.SetNextPageURI(qp.NextPageURI)
 	return qp, nil
 }
+
+// Update changes the queue's friendly name or maximum size.
+func (s *QueueService) Update(ctx context.Context, sid string, data url.Values) (*Queue, error) {
+	queue := new(Queue)
+	err := s.client.UpdateResource(ctx, queuePathPart, sid, data, queue)
+	return queue, err
+}
+
+// Members returns the service for calls waiting in the specified queue.
+func (s *QueueService) Members(queueSid string) *QueueMemberService {
+	return &QueueMemberService{client: s.client, pathPart: queuePathPart + "/" + queueSid + "/Members"}
+}
+
+// QueueMember describes a call waiting in a queue. WaitTime is in seconds.
+type QueueMember struct {
+	CallSid      string     `json:"call_sid"`
+	DateEnqueued TwilioTime `json:"date_enqueued"`
+	Position     int        `json:"position"`
+	URI          string     `json:"uri"`
+	WaitTime     int        `json:"wait_time"`
+	QueueSid     string     `json:"queue_sid"`
+}
+
+type QueueMemberService struct {
+	client   *Client
+	pathPart string
+}
+
+type QueueMemberPage struct {
+	Page
+	Members []*QueueMember `json:"queue_members"`
+}
+
+// GetPage returns the first page matching the supplied filters.
+func (s *QueueMemberService) GetPage(ctx context.Context, data url.Values) (*QueueMemberPage, error) {
+	return s.GetPageIterator(data).Next(ctx)
+}
+
+// GetPageIterator retrieves successive pages matching the supplied filters.
+func (s *QueueMemberService) GetPageIterator(data url.Values) *ResourcePageIterator[QueueMemberPage] {
+	return &ResourcePageIterator[QueueMemberPage]{iter: NewPageIterator(s.client, data, s.pathPart)}
+}
+
+// Get returns the queued call identified by its SID or "Front".
+func (s *QueueMemberService) Get(ctx context.Context, callSid string) (*QueueMember, error) {
+	result := new(QueueMember)
+	err := s.client.GetResource(ctx, s.pathPart, callSid, result)
+	return result, err
+}
+
+// Update dequeues a call and runs the TwiML at the supplied Url.
+func (s *QueueMemberService) Update(ctx context.Context, callSid string, data url.Values) (*QueueMember, error) {
+	result := new(QueueMember)
+	err := s.client.UpdateResource(ctx, s.pathPart, callSid, data, result)
+	return result, err
+}

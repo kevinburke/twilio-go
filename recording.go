@@ -111,3 +111,15 @@ func (r *RecordingPageIterator) Next(ctx context.Context) (*RecordingPage, error
 	r.p.SetNextPageURI(rp.NextPageURI)
 	return rp, nil
 }
+
+// GetTranscription returns a transcription belonging to this recording.
+func (r *RecordingService) GetTranscription(ctx context.Context, recordingSid, sid string) (*Transcription, error) {
+	transcription := new(Transcription)
+	err := r.client.GetResource(ctx, recordingsPathPart+"/"+recordingSid+"/Transcriptions", sid, transcription)
+	return transcription, err
+}
+
+// DeleteTranscription removes a transcription from this recording.
+func (r *RecordingService) DeleteTranscription(ctx context.Context, recordingSid, sid string) error {
+	return r.client.DeleteResource(ctx, recordingsPathPart+"/"+recordingSid+"/Transcriptions", sid)
+}

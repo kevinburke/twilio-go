@@ -14,24 +14,27 @@ type ApplicationService struct {
 // A Twilio Application. For more documentation, see
 // https://www.twilio.com/docs/api/rest/applications#instance
 type Application struct {
-	AccountSid            string     `json:"account_sid"`
-	APIVersion            string     `json:"api_version"`
-	DateCreated           TwilioTime `json:"date_created"`
-	DateUpdated           TwilioTime `json:"date_updated"`
-	FriendlyName          string     `json:"friendly_name"`
-	MessageStatusCallback string     `json:"message_status_callback"`
-	Sid                   string     `json:"sid"`
-	SMSFallbackMethod     string     `json:"sms_fallback_method"`
-	SMSFallbackURL        string     `json:"sms_fallback_url"`
-	SMSURL                string     `json:"sms_url"`
-	StatusCallback        string     `json:"status_callback"`
-	StatusCallbackMethod  string     `json:"status_callback_method"`
-	URI                   string     `json:"uri"`
-	VoiceCallerIDLookup   bool       `json:"voice_caller_id_lookup"`
-	VoiceFallbackMethod   string     `json:"voice_fallback_method"`
-	VoiceFallbackURL      string     `json:"voice_fallback_url"`
-	VoiceMethod           string     `json:"voice_method"`
-	VoiceURL              string     `json:"voice_url"`
+	AccountSid                      string     `json:"account_sid"`
+	APIVersion                      string     `json:"api_version"`
+	DateCreated                     TwilioTime `json:"date_created"`
+	DateUpdated                     TwilioTime `json:"date_updated"`
+	FriendlyName                    string     `json:"friendly_name"`
+	MessageStatusCallback           string     `json:"message_status_callback"`
+	Sid                             string     `json:"sid"`
+	PublicApplicationConnectEnabled bool       `json:"public_application_connect_enabled"`
+	SMSFallbackMethod               string     `json:"sms_fallback_method"`
+	SMSFallbackURL                  string     `json:"sms_fallback_url"`
+	SMSMethod                       string     `json:"sms_method"`
+	SMSStatusCallback               string     `json:"sms_status_callback"`
+	SMSURL                          string     `json:"sms_url"`
+	StatusCallback                  string     `json:"status_callback"`
+	StatusCallbackMethod            string     `json:"status_callback_method"`
+	URI                             string     `json:"uri"`
+	VoiceCallerIDLookup             bool       `json:"voice_caller_id_lookup"`
+	VoiceFallbackMethod             string     `json:"voice_fallback_method"`
+	VoiceFallbackURL                string     `json:"voice_fallback_url"`
+	VoiceMethod                     string     `json:"voice_method"`
+	VoiceURL                        string     `json:"voice_url"`
 }
 
 type ApplicationPage struct {

@@ -1,52 +1,36 @@
 package twilio
 
-// This file holds shared machinery for the OpenAPI conformance tests, which
-// check this package's response structs against Twilio's official OpenAPI
-// definitions (github.com/twilio/twilio-oai). Per-resource tests live in
-// sip_oai_test.go, messages_oai_test.go, and calls_oai_test.go.
-//
-// The tests read a checked-out spec on disk. Point them at a twilio-oai
-// checkout with the TWILIO_OAI_DIR environment variable; otherwise they look in
-// $HOME/src/github.com/twilio/twilio-oai. If the spec is not present (for
-// example in CI) the tests skip rather than fail, so they never block a build
-// that lacks the spec. To run them:
-//
-//	TWILIO_OAI_DIR=/path/to/twilio-oai go test -run OpenAPI ./...
-//
-// Each resource gets up to three checks:
-//
-//   - schema coverage: every property in a spec schema is modeled by a json tag
-//     in the corresponding struct, and simple primitive schema types match the
-//     Go field type unless explicitly excepted (catches missing attributes and
-//     many type mismatches).
-//   - example decode: every instance example in the spec decodes into the
-//     struct with unknown fields disallowed (catches missing attributes and
-//     incorrect types).
-//   - endpoint classification: every operation (method + path) in the spec for
-//     the resource is classified as supported or unimplemented, and the test
-//     fails if the spec adds an operation we have not classified (catches the
-//     spec gaining endpoints, and documents which ones we do not implement).
+// TestOpenAPI exercises the public client against Twilio's core REST API.
+// The bundled snapshot keeps ordinary tests offline. TWILIO_OAI_DIR selects
+// a local checkout of twilio/twilio-oai to check a different revision.
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	gotypes "github.com/kevinburke/go-types"
 )
 
-// accountPrefix is the portion of every core-API path before the resource. It
-// is stripped to form the short keys used in the endpoint-classification maps.
-const accountPrefix = "/2010-04-01/Accounts/{AccountSid}/"
+type oaiServer struct {
+	URL string `json:"url"`
+}
 
 // openAPISpec is the subset of the OpenAPI document we need to read.
 type openAPISpec struct {
+	Servers    []oaiServer `json:"servers"`
 	Components struct {
 		Schemas map[string]openAPISchema `json:"schemas"`
 	} `json:"components"`
@@ -58,7 +42,8 @@ type openAPISpec struct {
 
 type openAPISchema struct {
 	Type       string                     `json:"type"`
-	Properties map[string]json.RawMessage `json:"properties"`
+	Ref        string                     `json:"$ref"`
+	Properties map[string]openAPIProperty `json:"properties"`
 }
 
 type openAPIProperty struct {
@@ -71,59 +56,76 @@ type openAPIProperty struct {
 	} `json:"items"`
 }
 
-// oaiOperation is a single path operation (one HTTP method).
+type oaiCall func(url.Values) (any, error)
+
 type oaiOperation struct {
+	Servers     []oaiServer `json:"servers"`
+	ID          string      `json:"operationId"`
+	RequestBody struct {
+		Content struct {
+			Form struct {
+				Examples map[string]struct {
+					Value map[string]any `json:"value"`
+				} `json:"examples"`
+			} `json:"application/x-www-form-urlencoded"`
+		} `json:"content"`
+	} `json:"requestBody"`
 	Responses map[string]struct {
 		Content struct {
-			JSON struct {
-				Schema   json.RawMessage `json:"schema"`
-				Examples map[string]struct {
-					Value json.RawMessage `json:"value"`
-				} `json:"examples"`
-			} `json:"application/json"`
+			JSON oaiResponse `json:"application/json"`
 		} `json:"content"`
 	} `json:"responses"`
 }
 
-// httpMethods are the path-object keys that denote operations.
-var httpMethods = map[string]bool{
-	"get": true, "post": true, "put": true, "delete": true,
-	"patch": true, "options": true, "head": true,
+type oaiResponse struct {
+	Schema   openAPISchema `json:"schema"`
+	Examples map[string]struct {
+		Value json.RawMessage `json:"value"`
+	} `json:"examples"`
 }
 
-// schemaTypeExceptions documents places where the pinned OpenAPI schema type
-// does not match Twilio's response examples or observed API behavior. Keep this
-// list small: each entry disables one schema-vs-Go type assertion.
-var schemaTypeExceptions = map[string]string{
-	"api.v2010.account.call.call_recording.price": "twilio-oai marks this as number, but its response examples and the API return string prices",
-	"api.v2010.account.transcription.price":       "twilio-oai marks this as number, but its response examples and the API return string prices",
-
-	"api.v2010.account.available_phone_number_country.available_phone_number_local.latitude":      "twilio-oai marks this as number, but its response examples return string coordinates",
-	"api.v2010.account.available_phone_number_country.available_phone_number_local.longitude":     "twilio-oai marks this as number, but its response examples return string coordinates",
-	"api.v2010.account.available_phone_number_country.available_phone_number_mobile.latitude":     "twilio-oai marks this as number, but its response examples return string coordinates",
-	"api.v2010.account.available_phone_number_country.available_phone_number_mobile.longitude":    "twilio-oai marks this as number, but its response examples return string coordinates",
-	"api.v2010.account.available_phone_number_country.available_phone_number_toll_free.latitude":  "twilio-oai marks this as number, but its response examples return string coordinates",
-	"api.v2010.account.available_phone_number_country.available_phone_number_toll_free.longitude": "twilio-oai marks this as number, but its response examples return string coordinates",
+// These fields are declared as numbers but returned as strings in the
+// examples. Scope the exception to the Go field and this exact mismatch.
+var quotedNumbers = map[string]bool{
+	"CallRecording.price":       true,
+	"Transcription.price":       true,
+	"UsageRecord.price":         true,
+	"AvailableNumber.latitude":  true,
+	"AvailableNumber.longitude": true,
 }
 
 func loadSpec(t *testing.T) *openAPISpec {
 	t.Helper()
+	const filename = "twilio_api_v2010.json"
 	dir := os.Getenv("TWILIO_OAI_DIR")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skipf("twilio-oai spec not available: %v", err)
-		}
-		dir = filepath.Join(home, "src", "github.com", "twilio", "twilio-oai")
+	path := filepath.Join("testdata", "twilio-oai", filename+".gz")
+	if dir != "" {
+		path = filepath.Join(dir, "spec", "json", filename)
 	}
-	path := filepath.Join(dir, "spec", "json", "twilio_api_v2010.json")
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
-		t.Skipf("twilio-oai spec not found at %s (set TWILIO_OAI_DIR to enable this test): %v", path, err)
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var reader io.Reader = f
+	if dir == "" {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		defer gz.Close()
+		reader = gz
+	}
+	b, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
 	spec := new(openAPISpec)
 	if err := json.Unmarshal(b, spec); err != nil {
-		t.Fatalf("could not parse %s: %v", path, err)
+		t.Fatalf("%s: %v", path, err)
+	}
+	if len(spec.Servers) == 0 || len(spec.Paths) == 0 || len(spec.Components.Schemas) == 0 {
+		t.Fatalf("%s: expected OpenAPI servers, paths and schemas", path)
 	}
 	return spec
 }
@@ -138,7 +140,7 @@ func jsonFields(typ reflect.Type) map[string]reflect.StructField {
 			continue
 		}
 		tag := f.Tag.Get("json")
-		if tag == "" || tag == "-" {
+		if !f.IsExported() || tag == "" || tag == "-" {
 			continue
 		}
 		tag = strings.Split(tag, ",")[0]
@@ -192,6 +194,9 @@ func schemaTypeCompatible(spec *openAPISpec, fieldType reflect.Type, prop openAP
 	schemaType := schemaTypeForProperty(spec, prop)
 	switch schemaType {
 	case "":
+		if prop.Ref != "" {
+			return false
+		}
 		// Some schemas intentionally omit a primitive type for free-form JSON
 		// objects such as encryption_details and call event payloads.
 		return true
@@ -226,210 +231,288 @@ func schemaTypeCompatible(spec *openAPISpec, fieldType reflect.Type, prop openAP
 			typ.Kind() == reflect.Struct ||
 			typ == reflect.TypeFor[json.RawMessage]()
 	case "array":
-		return typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array
-	default:
-		return true
-	}
-}
-
-// assertSchemaCoverage verifies that every property in each named spec schema
-// is modeled by a json tag in the mapped Go struct. A failure means the spec
-// has a field this library does not yet expose on that struct.
-func assertSchemaCoverage(t *testing.T, spec *openAPISpec, schemas map[string]reflect.Type) {
-	t.Helper()
-	for name, typ := range schemas {
-		schema, ok := spec.Components.Schemas[name]
-		if !ok {
-			t.Errorf("schema %q not found in spec; the spec may have renamed or removed it", name)
-			continue
-		}
-		fields := jsonFields(typ)
-		var missing []string
-		for prop, raw := range schema.Properties {
-			field, ok := fields[prop]
-			if !ok {
-				missing = append(missing, prop)
-				continue
-			}
-
-			var def openAPIProperty
-			if err := json.Unmarshal(raw, &def); err != nil {
-				t.Errorf("%s (%s) property %q could not be decoded: %v", typ.Name(), name, prop, err)
-				continue
-			}
-			exceptionKey := name + "." + prop
-			compatible := schemaTypeCompatible(spec, field.Type, def)
-			if !compatible {
-				if _, ok := schemaTypeExceptions[exceptionKey]; ok {
-					continue
-				}
-				t.Errorf("%s.%s (%s) has Go field type %s, incompatible with spec type %s",
-					typ.Name(), field.Name, exceptionKey, field.Type, schemaTypeLabel(spec, def))
-				continue
-			}
-			if reason, ok := schemaTypeExceptions[exceptionKey]; ok {
-				t.Errorf("stale schema type exception %s (%s): Go field type %s is now compatible with spec type %s",
-					exceptionKey, reason, field.Type, schemaTypeLabel(spec, def))
-			}
-		}
-		if len(missing) > 0 {
-			sort.Strings(missing)
-			t.Errorf("%s (%s) is missing struct fields for spec properties: %s",
-				typ.Name(), name, strings.Join(missing, ", "))
-		}
-	}
-}
-
-// decodeExamples decodes every response example in the spec (for paths matching
-// pathFilter) into the struct mapped from the response schema, with unknown
-// fields disallowed. This catches both unmodeled fields and type mismatches. It
-// returns the number of resource representations decoded; a caller that expects
-// coverage should fail if this is zero.
-//
-// It handles two response shapes:
-//
-//   - instance responses, whose schema is a direct $ref to a resource schema:
-//     the whole example is decoded into the struct.
-//   - list responses, whose schema is an inline object with an array property
-//     whose items $ref a resource schema: each element of that array in the
-//     example is decoded into the struct. The paging wrapper around the array
-//     is not modeled by the resource struct, so it is not decoded.
-func decodeExamples(t *testing.T, spec *openAPISpec, pathFilter func(string) bool, schemas map[string]reflect.Type) int {
-	t.Helper()
-	byRef := make(map[string]reflect.Type, len(schemas))
-	for name, typ := range schemas {
-		byRef["#/components/schemas/"+name] = typ
-	}
-
-	// decode reports an error if raw (a single resource representation) does not
-	// decode into typ with unknown fields disallowed.
-	decode := func(label string, typ reflect.Type, raw json.RawMessage) bool {
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		v := reflect.New(typ).Interface()
-		if err := dec.Decode(v); err != nil {
-			t.Errorf("%s: decoding into %s failed: %v", label, typ.Name(), err)
+		if typ.Kind() != reflect.Slice && typ.Kind() != reflect.Array {
 			return false
 		}
-		return true
+		return schemaTypeCompatible(spec, typ.Elem(), openAPIProperty{Type: prop.Items.Type, Ref: prop.Items.Ref})
+	default:
+		return false
 	}
+}
 
-	decoded := 0
-	for path, methods := range spec.Paths {
-		if !pathFilter(path) {
+// assertSchemaCoverage checks all declared properties, including optional
+// ones that are absent from every example.
+func assertSchemaCoverage(t *testing.T, spec *openAPISpec, ref string, typ reflect.Type) {
+	t.Helper()
+	name := strings.TrimPrefix(ref, "#/components/schemas/")
+	schema, ok := spec.Components.Schemas[name]
+	if !ok || len(schema.Properties) == 0 {
+		t.Fatalf("missing or empty response schema %q", ref)
+	}
+	fields := jsonFields(typ)
+	var missing []string
+	for prop, def := range schema.Properties {
+		field, ok := fields[prop]
+		if !ok {
+			missing = append(missing, prop)
 			continue
 		}
-		for method, rawOp := range methods {
-			if !httpMethods[method] {
+
+		key := typ.Name() + "." + prop
+		if quotedNumbers[key] {
+			if def.Type != "number" || field.Type.Kind() != reflect.String {
+				t.Errorf("stale quoted number exception for %s (%s)", key, name)
+			}
+			continue
+		}
+		if !schemaTypeCompatible(spec, field.Type, def) {
+			t.Errorf("%s.%s (%s.%s) has Go field type %s, incompatible with spec type %s",
+				typ.Name(), field.Name, name, prop, field.Type, schemaTypeLabel(spec, def))
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Errorf("%s (%s) is missing struct fields for spec properties: %s",
+			typ.Name(), name, strings.Join(missing, ", "))
+	}
+}
+
+// oaiTransport records the actual request and returns a single example.
+// It never forwards a request to the network.
+type oaiTransport struct {
+	request *http.Request
+	status  int
+	body    json.RawMessage
+}
+
+func (tr *oaiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if tr.request != nil {
+		return nil, fmt.Errorf("unexpected second request to %s", req.URL)
+	}
+	tr.request = req
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	if err := req.ParseForm(); err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		Request:    req,
+		StatusCode: tr.status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(tr.body)),
+	}, nil
+}
+
+func TestOpenAPI(t *testing.T) {
+	spec := loadSpec(t)
+	tr := new(oaiTransport)
+	client := NewClient("AccountSid", "test", &http.Client{Transport: tr})
+	operations := coreOperations(t.Context(), client)
+	stripBraces := strings.NewReplacer("{", "", "}", "")
+	for path, methods := range spec.Paths {
+		// A path or an operation can override the document's base URL.
+		base := spec.Servers[0].URL
+		if raw, ok := methods["servers"]; ok {
+			var servers []oaiServer
+			if err := json.Unmarshal(raw, &servers); err != nil {
+				t.Fatalf("%s servers: %v", path, err)
+			}
+			if len(servers) > 0 {
+				base = servers[0].URL
+			}
+		}
+		for method, raw := range methods {
+			switch method {
+			case "get", "post", "put", "delete", "patch", "options", "head", "trace":
+			default:
 				continue
 			}
 			var op oaiOperation
-			if err := json.Unmarshal(rawOp, &op); err != nil {
-				t.Errorf("%s %s: could not parse operation: %v", strings.ToUpper(method), path, err)
+			if err := json.Unmarshal(raw, &op); err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			call, ok := operations[op.ID]
+			if !ok {
+				t.Errorf("%s %s: missing client test or duplicate operationId %q", method, path, op.ID)
 				continue
 			}
-			for code, resp := range op.Responses {
-				var schema struct {
-					Ref        string `json:"$ref"`
-					Properties map[string]struct {
-						Type  string `json:"type"`
-						Items struct {
-							Ref string `json:"$ref"`
-						} `json:"items"`
-					} `json:"properties"`
+			delete(operations, op.ID)
+			t.Run(op.ID, func(t *testing.T) {
+				server := base
+				if len(op.Servers) > 0 {
+					server = op.Servers[0].URL
 				}
-				if err := json.Unmarshal(resp.Content.JSON.Schema, &schema); err != nil {
-					continue
-				}
-				label := strings.ToUpper(method) + " " + strings.TrimPrefix(path, accountPrefix) + " " + code
-
-				// Instance response: schema is a direct $ref.
-				if typ, ok := byRef[schema.Ref]; ok {
-					for exName, ex := range resp.Content.JSON.Examples {
-						if decode(label+" example "+exName, typ, ex.Value) {
-							decoded++
-						}
-					}
-					continue
-				}
-
-				// List response: find the array property whose items $ref a
-				// known schema, then decode each element of that array.
-				for prop, def := range schema.Properties {
-					typ, ok := byRef[def.Items.Ref]
-					if def.Type != "array" || !ok {
-						continue
-					}
-					for exName, ex := range resp.Content.JSON.Examples {
-						var wrapper map[string]json.RawMessage
-						if err := json.Unmarshal(ex.Value, &wrapper); err != nil {
-							continue
-						}
-						var items []json.RawMessage
-						if err := json.Unmarshal(wrapper[prop], &items); err != nil {
-							continue
-						}
-						for i, item := range items {
-							if decode(fmt.Sprintf("%s example %s [%s #%d]", label, exName, prop, i), typ, item) {
-								decoded++
-							}
-						}
-					}
-				}
-			}
+				wantURL := server + stripBraces.Replace(path)
+				op.check(t, spec, tr, call, strings.ToUpper(method), wantURL)
+			})
 		}
 	}
-	return decoded
+	for id := range operations {
+		t.Errorf("client test for %q has no matching operation in spec", id)
+	}
 }
 
-// assertOperationsClassified enumerates every operation (method + short path)
-// in the spec for paths matching pathFilter and checks it against classified, a
-// map keyed by "<METHOD> <short path>" (for example "GET Messages/{Sid}.json",
-// where the short path has the /2010-04-01/Accounts/{AccountSid}/ prefix
-// stripped). Each value is "supported" or a string beginning with
-// "unimplemented" plus a short note.
-//
-// The test fails if the spec contains an operation absent from classified (the
-// spec gained an endpoint we have not triaged) or if classified contains an
-// entry absent from the spec (a stale entry to remove). Operations marked
-// unimplemented are logged, not failed, so the map documents the known gap
-// without turning the suite red.
-func assertOperationsClassified(t *testing.T, spec *openAPISpec, pathFilter func(string) bool, classified map[string]string) {
+// Twilio pairs each POST response with a form example of the same name.
+// List methods also need to pass query parameters through unchanged.
+func (op *oaiOperation) parameters(t *testing.T, method, example string) url.Values {
 	t.Helper()
-	seen := make(map[string]bool, len(classified))
-	var unimplemented []string
-	supported := 0
-	for path, methods := range spec.Paths {
-		if !pathFilter(path) {
+	if method == http.MethodGet && strings.HasPrefix(op.ID, "List") {
+		return url.Values{"PageSize": {"5"}, "PageToken": {"a+b & c"}}
+	}
+	if method != http.MethodPost {
+		return nil
+	}
+	form, ok := op.RequestBody.Content.Form.Examples[example]
+	if !ok || form.Value == nil {
+		t.Fatalf("missing request form for example %q", example)
+	}
+	data := make(url.Values)
+	for key, value := range form.Value {
+		if list, ok := value.([]any); ok {
+			for _, v := range list {
+				data.Add(key, fmt.Sprint(v))
+			}
+		} else {
+			data.Set(key, fmt.Sprint(value))
+		}
+	}
+	return data
+}
+
+func (op *oaiOperation) check(t *testing.T, spec *openAPISpec, tr *oaiTransport, call oaiCall, method, wantURL string) {
+	tested := false
+	for code, resp := range op.Responses {
+		status, err := strconv.Atoi(code)
+		if err != nil || status < 200 || status >= 400 {
 			continue
 		}
-		short := strings.TrimPrefix(path, accountPrefix)
-		for method := range methods {
-			if !httpMethods[method] {
-				continue
+		tested = true
+		if status == http.StatusNoContent {
+			if got := tr.invoke(t, call, method, wantURL, nil, status, nil); got != nil {
+				t.Errorf("unexpected result for 204: %T", got)
 			}
-			key := strings.ToUpper(method) + " " + short
-			seen[key] = true
-			status, ok := classified[key]
-			if !ok {
-				t.Errorf("unclassified endpoint %q: add it to the classification map as supported or unimplemented", key)
-				continue
-			}
-			if strings.HasPrefix(status, "unimplemented") {
-				unimplemented = append(unimplemented, key+" ("+status+")")
-			} else {
-				supported++
-			}
+			continue
+		}
+		response := resp.Content.JSON
+		if len(response.Examples) == 0 {
+			t.Fatalf("no examples for HTTP %s", code)
+		}
+		for name, example := range response.Examples {
+			t.Run(name, func(t *testing.T) {
+				params := op.parameters(t, method, name)
+				result := tr.invoke(t, call, method, wantURL, params, status, example.Value)
+				response.check(t, spec, example.Value, result)
+			})
 		}
 	}
-	for key := range classified {
-		if !seen[key] {
-			t.Errorf("stale classification entry %q: not present in the spec, remove it", key)
+	if !tested {
+		t.Error("no successful responses in spec")
+	}
+}
+
+func (tr *oaiTransport) invoke(t *testing.T, call oaiCall, method, wantURL string, params url.Values, status int, body json.RawMessage) any {
+	t.Helper()
+	*tr = oaiTransport{status: status, body: body}
+	want := params.Encode()
+	result, err := call(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := tr.request
+	if req == nil {
+		t.Fatal("method made no request")
+	}
+	if req.Method != method || req.URL.Scheme+"://"+req.URL.Host+req.URL.EscapedPath() != wantURL {
+		t.Errorf("got %s %s, want %s %s", req.Method, req.URL, method, wantURL)
+	}
+	if id, token, ok := req.BasicAuth(); !ok || id != "AccountSid" || token != "test" {
+		t.Error("missing or incorrect account credentials")
+	}
+	if !strings.HasPrefix(req.UserAgent(), userAgent) {
+		t.Errorf("unexpected user agent %q", req.UserAgent())
+	}
+	got := req.URL.Query()
+	if method == http.MethodPost {
+		if req.URL.RawQuery != "" {
+			t.Errorf("unexpected POST query %q", req.URL.RawQuery)
+		}
+		got = req.PostForm
+	}
+	if got.Encode() != want {
+		t.Errorf("request parameters %q, want %q", got.Encode(), want)
+	}
+	return result
+}
+
+func (response *oaiResponse) check(t *testing.T, spec *openAPISpec, body json.RawMessage, result any) {
+	t.Helper()
+	value := reflect.Indirect(reflect.ValueOf(result))
+	if value.Kind() != reflect.Struct {
+		t.Fatalf("expected a resource or page, got %T", result)
+	}
+	schema := response.Schema
+	if schema.Ref != "" {
+		assertSchemaCoverage(t, spec, schema.Ref, value.Type())
+		assertExample(t, body, value)
+		return
+	}
+	for name, prop := range schema.Properties {
+		if prop.Type == "array" && prop.Items.Ref != "" {
+			assertListExample(t, spec, name, prop.Items.Ref, body, value)
+			return
 		}
 	}
-	sort.Strings(unimplemented)
-	t.Logf("%d operations supported, %d unimplemented", supported, len(unimplemented))
-	for _, u := range unimplemented {
-		t.Logf("  unimplemented: %s", u)
+	t.Fatal("expected an instance or list response schema")
+}
+
+// Decode each resource strictly, then check that the public method returned
+// that value. The wrapper's pagination metadata is separate from the model.
+func assertExample(t *testing.T, raw json.RawMessage, got reflect.Value) {
+	t.Helper()
+	if !got.IsValid() {
+		t.Fatal("nil resource in response")
+	}
+	want := reflect.New(got.Type())
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(want.Interface()); err != nil {
+		t.Fatalf("decoding %s: %v", got.Type(), err)
+	}
+	if !reflect.DeepEqual(got.Interface(), want.Elem().Interface()) {
+		t.Errorf("returned %s differs from example", got.Type())
+	}
+}
+
+func assertListExample(t *testing.T, spec *openAPISpec, name, ref string, raw json.RawMessage, page reflect.Value) {
+	t.Helper()
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		t.Fatal(err)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(wrapper[name], &items); err != nil {
+		t.Fatalf("list %q: %v", name, err)
+	}
+	if items == nil {
+		t.Fatalf("list %q is null", name)
+	}
+	field, ok := jsonFields(page.Type())[name]
+	if !ok {
+		// Some early page types rely on encoding/json's case-insensitive
+		// matching for exported fields without a JSON tag.
+		field, ok = page.Type().FieldByNameFunc(func(n string) bool { return strings.EqualFold(n, name) })
+		ok = ok && field.IsExported() && field.Tag.Get("json") == ""
+	}
+	if !ok || field.Type.Kind() != reflect.Slice {
+		t.Fatalf("%s has no slice for %q", page.Type(), name)
+	}
+	values := page.FieldByIndex(field.Index)
+	assertSchemaCoverage(t, spec, ref, deref(field.Type.Elem()))
+	if values.Len() != len(items) {
+		t.Fatalf("got %d %s, want %d", values.Len(), name, len(items))
+	}
+	for i, item := range items {
+		assertExample(t, item, reflect.Indirect(values.Index(i)))
 	}
 }

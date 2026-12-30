@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+The client now covers all 197 operations in Twilio's core `2010-04-01` REST
+specification. New services include `Balance`, `Usage`, `SigningKeys`, `Tokens`,
+`ShortCodes`, `Notifications`, `ConnectApps` and `AuthorizedConnectApps`.
+Calls now support media streams, SIPREC, real-time transcription and
+user-defined messages. Added queue members, recording add-on results,
+phone number add-ons and additional phone number search and purchase options.
+
+`Call.StirVerstat` exposes the STIR/SHAKEN verification status. `Application`
+now includes `SMSMethod`, `SMSStatusCallback` and `PublicApplicationConnectEnabled`.
+
+The [OpenAPI conformance tests](./README.md#openapi-conformance-tests) now run
+offline with `go test -short ./...`. A weekly CI check compares the library
+with Twilio's latest core specification.
+
 ## 2.15.0 (2026-12-29)
 
 The module now requires Go 1.26 or later.

@@ -146,3 +146,20 @@ func indexesOutsideRange(start time.Time, end time.Time, results []time.Time) []
 	}
 	return indexes
 }
+
+// ResourcePageIterator retrieves successive pages of a core API resource.
+type ResourcePageIterator[P interface{ nextPage() types.NullString }] struct {
+	iter *PageIterator
+}
+
+func (p Page) nextPage() types.NullString { return p.NextPageURI }
+
+// Next returns the next page or NoMoreResults when the last page has been read.
+func (it *ResourcePageIterator[P]) Next(ctx context.Context) (*P, error) {
+	page := new(P)
+	if err := it.iter.Next(ctx, page); err != nil {
+		return nil, err
+	}
+	it.iter.SetNextPageURI((*page).nextPage())
+	return page, nil
+}

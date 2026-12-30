@@ -47,6 +47,8 @@ type Call struct {
 	APIVersion      string            `json:"api_version"`
 	SubresourceURIs map[string]string `json:"subresource_uris"`
 	URI             string            `json:"uri"`
+	// StirVerstat is the STIR/SHAKEN verification status, if present.
+	StirVerstat string `json:"stir_verstat"`
 }
 
 // Ended returns true if the Call has reached a terminal state, and false
